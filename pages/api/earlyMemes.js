@@ -1,65 +1,61 @@
-// api/earlyMemes.js
+import fetch from 'node-fetch';
+
+// Simple in-memory cache
 let cache = {
   timestamp: 0,
-  data: []
+  data: null
 };
+
+// Cache TTL in milliseconds (e.g., 45 seconds)
+const CACHE_TTL = 45000;
 
 export default async function handler(req, res) {
   try {
     const now = Date.now();
-    if (now - cache.timestamp < 20000 && cache.data.length > 0) {
+
+    // Serve cached response if valid
+    if (cache.data && now - cache.timestamp < CACHE_TTL) {
       return res.status(200).json({
-        source: "mobyscreener",
-        cached: true,
-        timestamp: cache.timestamp,
-        count: cache.data.length,
-        tokens: cache.data
+        ...cache.data,
+        cached: true
       });
     }
 
-    // Fetch MobyScreener Solana leaderboard
-    const url =
-      "https://public-api.mobyscreener.com/public/tokens/screener/leaderboard/?network=solana";
-    const response = await fetch(url, { headers: { accept: "application/json" } });
-    const raw = await response.json();
-    const rawTokens = raw.data || [];
+    // Fetch fresh data from MobyScreener
+    const response = await fetch(
+      'https://public-api.mobyscreener.com/public/tokens/screener/leaderboard/?network=solana'
+    );
+    const data = await response.json();
 
-    // Normalize tokens
-    const tokens = rawTokens.map(t => ({
-      token_name: t.name || t.symbol || "Unknown",
-      token_symbol: t.symbol || "N/A",
-      address: t.address,
-      pair_url: `https://solscan.io/token/${t.address}`,
-      price: parseFloat(t.price) || 0,
-      volume: parseFloat(t.volume_24h) || 0,
-      liquidity: parseFloat(t.liquidity) || 0,
-      market_cap: parseFloat(t.market_cap) || 0,
-      price_change_24h_percent: parseFloat(t.price_change_24h_percent) || 0
-    }));
+    const tokens = data.entries || [];
 
-    // Detect early memecoins
-    const earlyMemes = tokens
-      .map(t => {
-        const ratio = t.liquidity ? t.volume / t.liquidity : 0;
-        const score = ratio * 0.6 + t.price_change_24h_percent * 0.4;
-        return { ...t, score };
-      })
-      .filter(t => t.liquidity > 50)
-      .sort((a, b) => b.score - a.score);
-
-    // Cache results
-    cache = { timestamp: now, data: earlyMemes };
-
-    // Return top 50
-    res.status(200).json({
-      source: "mobyscreener",
+    const result = {
+      source: 'mobyscreener',
       cached: false,
       timestamp: now,
-      count: earlyMemes.length,
-      tokens: earlyMemes.slice(0, 50)
-    });
-  } catch (err) {
-    console.error("Error fetching early memecoins:", err);
-    res.status(500).json({ error: err.message });
+      count: tokens.length,
+      tokens: tokens.map(token => ({
+        address: token.token_address,
+        symbol: token.token_symbol,
+        logo: token.token_logo,
+        price_usd: token.price_usd,
+        market_cap_usd: token.market_cap_usd,
+        liquidity_usd: token.liquidity_usd,
+        volume_usd_24h: token.volume_usd?.h24 || 0,
+        launch_date: token.token_created,
+        safety_tier: token.safety_tier
+      }))
+    };
+
+    // Update cache
+    cache = {
+      timestamp: now,
+      data: result
+    };
+
+    res.status(200).json(result);
+
+  } catch (error) {
+    res.status(500).json({ error: error.message });
   }
 }
